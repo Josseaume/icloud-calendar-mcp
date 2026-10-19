@@ -22,24 +22,40 @@ Claude ──(MCP, stdin/stdout)──▶ serveur local ──(HTTPS, CalDAV)─
 | Fichier | Rôle |
 |---|---|
 | `server.py` | les outils que Claude voit, et la confirmation des suppressions |
-| `service.py` | **les règles** : qui a le droit d'écrire où, ce qui est refusé |
+| `service.py` | la logique : validation des données, préparation des modifications |
 | `backend.py` | le seul fichier qui parle à iCloud |
 | `events.py` | lecture/écriture du format iCalendar, dates en français |
+| `recurrence.py` | événements récurrents : une occurrence ou toute la série |
 | `keychain.py` | lecture du mot de passe dans le Trousseau |
-| `config.py`, `created.py` | configuration, mémoire des calendriers créés par Claude |
+| `config.py`, `created.py` | configuration, mémoire des usages des calendriers créés ou renommés |
 | `confirm.py` | fenêtre de confirmation macOS |
 
 ## Outils exposés à Claude
 
 | Outil | Rôle |
 |---|---|
-| `list_calendars` | calendriers, couleur actuelle, droits, à quoi ils servent |
+| `list_calendars` | calendriers, couleur actuelle, à quoi ils servent |
 | `list_events` | événements d'une période (3 mois max), récurrences dépliées |
 | `create_event` | crée un événement (horaire ou journée entière, lieu, notes, rappel) |
-| `update_event` | modifie un événement (seuls les champs fournis) |
-| `delete_event` | supprime un événement **après ta confirmation** |
+| `update_event` | modifie un événement (seuls les champs fournis), une occurrence ou toute une série |
+| `delete_event` | supprime un événement, une occurrence ou une série **après ta confirmation** |
 | `create_calendar` | crée un calendrier (nom, couleur, usage) |
-| `set_calendar_color` | change la couleur d'un calendrier (tous sauf les protégés) |
+| `rename_calendar` | renomme un calendrier (son usage le suit) |
+| `set_calendar_color` | change la couleur d'un calendrier |
+| `delete_calendar` | supprime un calendrier et tous ses événements **après ta confirmation** |
+
+Tous les calendriers sont modifiables, Cours ESIEE compris.
+
+### Événements récurrents
+
+Une série (« Basic Fit tous les jeudis ») est un seul fichier dans iCloud. Pour la
+modifier ou la supprimer, Claude précise la portée, sinon il est refusé :
+
+- `occurrence` : une seule date (le champ `occurrence` renvoyé par `list_events`,
+  c'est-à-dire la date d'origine, même si l'occurrence a été déplacée) ;
+- `whole_series=true` : toute la série. Avec de nouveaux horaires, toutes les dates
+  sont décalées comme l'occurrence donnée en repère (exceptions, dates exclues,
+  date de fin et jour de la semaine compris).
 
 ## Sécurité : les choix et pourquoi
 
@@ -49,28 +65,29 @@ Claude ──(MCP, stdin/stdout)──▶ serveur local ──(HTTPS, CalDAV)─
    même de démarrer si une clé ressemble à un secret.
 2. **Mot de passe pour app**, pas ton mot de passe Apple : révocable à tout moment
    sur appleid.apple.com. Attention, il ouvre aussi Mail et Contacts iCloud.
-3. **Liste blanche** : Claude n'écrit que dans les calendriers listés dans
-   `writable_calendars` (ou qu'il a créés). Tout le reste est en lecture seule.
-4. **Calendriers protégés** (Cours ESIEE) : lecture seule quoi qu'il arrive, même
-   s'ils sont ajoutés par erreur à la liste blanche.
-5. **Suppression confirmée par toi, pas par Claude** : Claude ne voit que
-   `calendar` et `event_id`. La question t'est posée par le client (Claude Code :
-   « Accepter » = supprimer, « Refuser » = garder) ou, à défaut, par une fenêtre
-   macOS (« Annuler » par défaut, 2 minutes). Sans réponse : rien n'est supprimé.
-6. **On supprime ce que tu as validé** : la suppression est conditionnelle (ETag).
-   Si l'événement a changé entre-temps sur l'iPhone, rien n'est supprimé.
+3. **Pas de restriction d'écriture** (choix du 19/10/2026) : plus de liste blanche
+   ni de calendrier protégé. Claude peut tout modifier, Cours ESIEE compris. Le
+   revers : une erreur de Claude, ou une consigne cachée dans un titre
+   d'invitation, peut modifier n'importe quel événement. Les modifications ne
+   demandent pas de confirmation, seules les suppressions en demandent une.
+4. **Suppression confirmée par toi, pas par Claude** (événement, occurrence,
+   série ou calendrier entier) : Claude ne voit que le calendrier, l'événement et
+   la portée. La question t'est posée par le client (Claude Code : « Accepter » =
+   supprimer, « Refuser » = garder) ou, à défaut, par une fenêtre macOS
+   (« Annuler » par défaut, 2 minutes). Sans réponse : rien n'est supprimé.
+5. **On supprime ce que tu as validé** : la suppression est conditionnelle (ETag).
+   Si l'événement ou la série a changé entre-temps sur l'iPhone, rien n'est supprimé.
+6. **Modifications sans écrasement** : une modification envoie aussi l'ETag lu ;
+   si l'événement a changé ailleurs entre-temps, iCloud refuse au lieu d'écraser.
 7. **Données venues de tiers** : titres et notes (invitations, ADE) sont traités
    comme des données, jamais comme des instructions. Ils sont nettoyés, tronqués,
    et ne peuvent pas injecter de ligne dans un fichier iCalendar ni de code dans
    la fenêtre AppleScript (passés en argument).
 8. **Pas de path traversal** : un `event_id` comme `../autre-calendrier/x.ics`
    est refusé, il ne peut pas faire sortir du calendrier autorisé.
-9. **Aucun invité** : le serveur n'ajoute jamais de participant, donc n'envoie
-   jamais rien à personne. Les événements avec invités ou récurrents ne sont ni
-   modifiés ni supprimés (à faire dans l'app Calendrier).
-10. **Pas de suppression ni de renommage de calendrier** par Claude, et au plus
-    10 calendriers créés. La couleur, simple réglage d'affichage, peut être changée
-    sur tous les calendriers, même en lecture seule, sauf les protégés.
+9. **Aucun invité ajouté** : le serveur n'ajoute jamais de participant. En revanche,
+   modifier ou supprimer un événement qui a déjà des invités peut leur envoyer une
+   notification (c'est iCloud qui l'envoie) : Claude doit te prévenir avant.
 
 ## Installation (sur un Mac)
 
@@ -87,7 +104,7 @@ git clone <dépôt> && cd icloud-calendar-mcp
    `-w` en dernier = saisie au clavier, rien dans l'historique. Colle le mot de passe
    (format xxxx-xxxx-xxxx-xxxx) : rien ne s'affiche, c'est normal.
 3. Copie `config.example.toml` vers `~/.config/icloud-calendar-mcp/config.toml`
-   et adapte-le (Apple ID, calendriers modifiables, usages).
+   et adapte-le (Apple ID, usages des calendriers).
 4. Vérifie : `uv run icloud-calendar-mcp check`
 
 ### Brancher dans Claude Code
@@ -118,7 +135,7 @@ terminal. Redémarre Claude Desktop ensuite.
 ## Tests
 
 ```sh
-uv run pytest        # 104 tests, sans réseau (faux iCloud en mémoire)
+uv run pytest        # 128 tests, sans réseau (faux iCloud en mémoire)
 ```
 
 ## Désinstaller proprement
@@ -136,7 +153,11 @@ Puis révoque le mot de passe pour app sur appleid.apple.com.
 
 ## Limites connues
 
-- Événements récurrents et événements avec invités : lecture seule.
+- Passer toute une série de journée entière à horaire (ou l'inverse) : à faire
+  occurrence par occurrence. Changer le jour d'une série réglée par date du mois
+  (« le 15 de chaque mois ») : à faire dans l'app Calendrier.
+- Créer un événement récurrent ou avec invités : pas encore possible ici.
+- Supprimer le calendrier par défaut d'iCloud : refusé par iCloud lui-même.
 - iCloud propose HTTP/3 (UDP), dont les connexions inactives peuvent être coupées
   en silence : le serveur force une connexion TCP.
 - `caldav` 3.3.1 retire en silence `calendar-color` de ses requêtes PROPFIND
