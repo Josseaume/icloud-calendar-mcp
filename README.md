@@ -46,8 +46,7 @@ Claude ──(MCP, stdin/stdout)──▶ serveur local ──(HTTPS, CalDAV)─
 1. **Mot de passe dans le Trousseau, jamais dans un fichier.** Un `.env` peut partir
    sur GitHub (faute dans le `.gitignore`, `git add -f`), être lu par Claude en
    explorant le projet, ou être copié en clair dans les sauvegardes. La config refuse
-   même de démarrer si une clé ressemble à un secret, et un hook Git refuse tout
-   commit contenant quelque chose qui ressemble à un mot de passe pour app.
+   même de démarrer si une clé ressemble à un secret.
 2. **Mot de passe pour app**, pas ton mot de passe Apple : révocable à tout moment
    sur appleid.apple.com. Attention, il ouvre aussi Mail et Contacts iCloud.
 3. **Liste blanche** : Claude n'écrit que dans les calendriers listés dans
@@ -78,7 +77,6 @@ Claude ──(MCP, stdin/stdout)──▶ serveur local ──(HTTPS, CalDAV)─
 ```sh
 brew install uv
 git clone <dépôt> && cd icloud-calendar-mcp
-git config core.hooksPath .githooks        # active le garde-fou anti-mot de passe
 ```
 
 1. Crée un mot de passe pour app sur appleid.apple.com (Connexion et sécurité).
