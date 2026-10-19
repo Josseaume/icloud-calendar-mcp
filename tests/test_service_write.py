@@ -25,21 +25,22 @@ def test_creation_basic_fit(service, backend):
     assert "conflicts" not in result and "warning" not in result
 
 
-def test_creation_refusee_dans_cours_esiee(service, backend):
-    with pytest.raises(ServiceError, match="protégé"):
-        service.create_event("Cours ESIEE", "Pirate", "2026-09-28T18:00", "2026-09-28T19:00")
-    assert backend.writes == []  # rien n'a été écrit
+@pytest.mark.parametrize("calendar", ["Cours ESIEE", "Autre"])
+def test_creation_permise_dans_tous_les_calendriers(service, backend, calendar):
+    """Plus de liste blanche ni de calendrier protégé : tout est modifiable."""
+    created = service.create_event(calendar, "Rattrapage", "2026-09-28T18:00", "2026-09-28T19:00")["created"]
+    assert created["calendar"] == calendar
+    assert backend.writes == [("create", calendar, created["event_id"])]
 
 
-def test_protection_insensible_a_la_casse(service, backend):
-    with pytest.raises(ServiceError, match="protégé"):
-        service.create_event("  cours esiee ", "Pirate", "2026-09-28T18:00", "2026-09-28T19:00")
-    assert backend.writes == []
+def test_nom_de_calendrier_insensible_a_la_casse(service, backend):
+    created = service.create_event("  cours esiee ", "x", "2026-09-28T18:00", "2026-09-28T19:00")["created"]
+    assert created["calendar"] == "Cours ESIEE"
 
 
-def test_creation_refusee_hors_liste_blanche(service, backend):
-    with pytest.raises(ServiceError, match="lecture seule"):
-        service.create_event("Autre", "x", "2026-09-28T18:00", "2026-09-28T19:00")
+def test_calendrier_inconnu_refuse(service, backend):
+    with pytest.raises(ServiceError, match="introuvable"):
+        service.create_event("Vacances", "x", "2026-09-28T18:00", "2026-09-28T19:00")
     assert backend.writes == []
 
 
@@ -85,6 +86,20 @@ def test_journee_entiere(service, backend):
     assert created["when"] == "du samedi 24 octobre 2026 au lundi 26 octobre 2026 (journées entières)"
 
 
+def test_evenements_longs_permis(service):
+    """Plus de plafond de 14 jours : un stage ou des vacances de 3 semaines passent."""
+    timed = service.create_event("Perso", "Voyage", "2026-10-01T08:00", "2026-10-28T20:00")["created"]
+    assert timed["when"] == "du jeudi 1 octobre 2026 08:00 au mercredi 28 octobre 2026 20:00"
+    all_day = service.create_event("Perso", "Stage", "2027-02-01", "2027-07-31", all_day=True)["created"]
+    assert all_day["end"] == "2027-07-31"
+
+
+def test_textes_longs_permis(service, backend):
+    created = service.create_event("Perso", "T" * 500, "2026-09-28T18:00", "2026-09-28T19:00",
+                                   notes="n" * 10_000)["created"]
+    assert len(vevent_of(backend, "Perso", created["event_id"])["DESCRIPTION"]) == 10_000
+
+
 def test_rappel(service, backend):
     created = service.create_event("Perso", "RDV", "2026-09-28T09:00", "2026-09-28T10:00",
                                    alert_minutes_before=30)["created"]
@@ -96,7 +111,6 @@ def test_rappel(service, backend):
     ("2026-09-28T18:00", None, "fin"),
     ("2026-09-28T18:00", "2026-09-28T17:00", "après le début"),
     ("2026-09-28", "2026-09-28T19:00", "heure"),
-    ("2026-09-28T18:00", "2026-10-28T19:00", "trop longue"),
 ])
 def test_horaires_invalides(service, backend, start, end, message):
     with pytest.raises(EventInputError, match=message):
@@ -129,11 +143,10 @@ def test_supprimer_le_lieu(service, backend):
     assert "location" not in updated
 
 
-def test_modification_refusee_dans_cours_esiee(service, backend, paris):
+def test_modification_permise_dans_cours_esiee(service, backend, paris):
     backend.add("Cours ESIEE", "c.ics", make_ics("c", "Pentest", at(paris, 2026, 9, 28, 17), at(paris, 2026, 9, 28, 18)))
-    with pytest.raises(ServiceError, match="protégé"):
-        service.update_event("Cours ESIEE", "c.ics", title="Annulé")
-    assert backend.writes == []
+    assert service.update_event("Cours ESIEE", "c.ics", title="Annulé")["updated"]["title"] == "Annulé"
+    assert backend.writes == [("update", "Cours ESIEE", "c.ics")]
 
 
 def test_path_traversal_refuse(service, backend):

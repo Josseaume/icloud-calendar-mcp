@@ -1,8 +1,10 @@
-"""Les règles de sécurité et la logique, sans aucun accès réseau direct.
+"""La logique de l'agenda, sans aucun accès réseau direct.
 
-Toute demande de Claude passe par ici avant d'atteindre iCloud : c'est ce
-fichier qui décide ce qui est autorisé. Il parle à un « backend » (le vrai
-iCloud, ou un faux en mémoire pendant les tests).
+Toute demande de Claude passe par ici avant d'atteindre iCloud : on y valide
+les données (dates, textes) et on y fabrique les modifications. Il parle à un
+« backend » (le vrai iCloud, ou un faux en mémoire pendant les tests).
+Tous les calendriers sont modifiables ; seule la suppression demande l'accord
+d'Arthur (voir server.py).
 """
 
 import re
@@ -15,11 +17,8 @@ import icalendar
 
 from .backend import CalendarRef, calendar_key, validate_event_id
 from .config import Config, normalize
-from .created import MAX_CREATED, CreatedCalendars
+from .created import CreatedCalendars
 from .events import (
-    LOCATION_MAX,
-    NOTES_MAX,
-    TITLE_MAX,
     EventInfo,
     EventInputError,
     build_ical,
@@ -99,12 +98,10 @@ class CalendarService:
         colors = self.backend.calendar_colors()
         result = []
         for cal in sorted(self.backend.list_calendars(), key=lambda c: normalize(c.name)):
-            entry = {"name": cal.name, "writable": self._can_write(cal)}
+            entry = {"name": cal.name}
             color = colors.get(calendar_key(cal.url))
             if color:
                 entry["color"] = describe_color(color)
-            if self.config.is_protected(cal.name):
-                entry["protected"] = True
             usage = self.config.usage(cal.name) or self.created.usage(cal.url)
             if usage:
                 entry["usage"] = usage
@@ -135,18 +132,17 @@ class CalendarService:
     def create_event(self, calendar: str | None, title: str, start: str, end: str | None = None,
                      all_day: bool = False, location: str | None = None, notes: str | None = None,
                      alert_minutes_before: int | None = None) -> dict:
-        # 1. Le droit d'écrire est vérifié AVANT tout le reste.
-        target = self._writable_calendar(calendar)
-        # 2. Puis les données, nettoyées et validées.
+        target = self._target_calendar(calendar)
+        # Les données sont nettoyées et validées avant d'aller sur iCloud.
         tz = self.config.timezone
-        title = clean_text(title, "Le titre", TITLE_MAX)
+        title = clean_text(title)
         if not title:
             raise EventInputError("Le titre est obligatoire.")
-        location = clean_text(location, "Le lieu", LOCATION_MAX)
-        notes = clean_text(notes, "Les notes", NOTES_MAX, multiline=True)
+        location = clean_text(location)
+        notes = clean_text(notes, multiline=True)
         start_value, end_value = event_times(start, end, all_day, tz)
 
-        # 3. Les chevauchements, cherchés AVANT de créer (sinon on se trouverait soi-même).
+        # Les chevauchements, cherchés AVANT de créer (sinon on se trouverait soi-même).
         conflicts = [] if all_day else self._conflicts(start_value, end_value)
 
         now = self.clock()
@@ -167,16 +163,16 @@ class CalendarService:
     def update_event(self, calendar: str | None, event_id: str, title: str | None = None,
                      start: str | None = None, end: str | None = None,
                      location: str | None = None, notes: str | None = None) -> dict:
-        target = self._writable_calendar(calendar)
+        target = self._target_calendar(calendar)
         validate_event_id(event_id)
         if all(v is None for v in (title, start, end, location, notes)):
             raise EventInputError("Rien à modifier : donne au moins un champ.")
         tz = self.config.timezone
-        title = clean_text(title, "Le titre", TITLE_MAX)
+        title = clean_text(title)
         if title == "":
             raise EventInputError("Le titre ne peut pas être vide.")
-        location = clean_text(location, "Le lieu", LOCATION_MAX)
-        notes = clean_text(notes, "Les notes", NOTES_MAX, multiline=True)
+        location = clean_text(location)
+        notes = clean_text(notes, multiline=True)
         new_start = parse_when(start, tz) if start else None
         new_end = parse_when(end, tz) if end else None
         now = self.clock()
@@ -264,23 +260,17 @@ class CalendarService:
             )
         return vevents[0]
 
-    def _writable_calendar(self, name: str | None) -> CalendarRef:
-        """LE contrôle d'accès en écriture. Toute écriture commence par ici."""
+    def _target_calendar(self, name: str | None) -> CalendarRef:
+        """Le calendrier visé par une écriture : il doit être nommé, pas deviné."""
         if not name or not name.strip():
             raise ServiceError("Précise le calendrier : choisis-le d'après son usage (list_calendars).")
-        if self.config.is_protected(name):
-            raise ServiceError(f"« {name.strip()} » est protégé : lecture seule, aucune modification possible.")
-        ref = self._find_calendar(name)
-        if not self._can_write(ref):
-            allowed = ", ".join(c.name for c in self.backend.list_calendars() if self._can_write(c))
-            raise ServiceError(f"« {ref.name} » est en lecture seule. Calendriers modifiables : {allowed}.")
-        return ref
+        return self._find_calendar(name)
 
     # --- suppression ------------------------------------------------------------
 
     def prepare_deletion(self, calendar: str | None, event_id: str) -> DeletionTarget:
-        """Vérifie les droits et prépare la question de confirmation. Ne supprime rien."""
-        target = self._writable_calendar(calendar)
+        """Lit l'événement et prépare la question de confirmation. Ne supprime rien."""
+        target = self._target_calendar(calendar)
         validate_event_id(event_id)
         ical, etag = self.backend.get(target, event_id)
         vevent = self._editable_vevent(ical, action="supprimer")
@@ -303,25 +293,16 @@ class CalendarService:
     # --- gestion des calendriers ----------------------------------------------
 
     def create_calendar(self, name: str, color: str | None = None, usage: str | None = None) -> dict:
-        name = clean_text(name, "Le nom", 50)
+        name = clean_text(name)
         if not name:
             raise EventInputError("Le nom du calendrier est obligatoire.")
-        if self.config.is_protected(name):
-            raise ServiceError(f"« {name} » est le nom d'un calendrier protégé.")
-        if any(normalize(c.name) == normalize(name) for c in self.backend.list_calendars()):
-            # Deux calendriers du même nom rendraient les droits ambigus.
-            raise ServiceError(f"Un calendrier « {name} » existe déjà.")
-        if self.created.count() >= MAX_CREATED:
-            raise ServiceError(
-                f"Limite atteinte : Claude a déjà créé {MAX_CREATED} calendriers. "
-                "Crée les suivants dans l'app Calendrier."
-            )
+        self._check_name_free(name)
         color_code = parse_color(color) if color else None
-        usage = clean_text(usage, "L'usage", 200)
+        usage = clean_text(usage)
 
         ref = self.backend.make_calendar(name, color_code)
         self.created.add(ref.url, ref.name, usage)
-        result = {"name": ref.name, "writable": True}
+        result = {"name": ref.name}
         if color_code:
             result["color"] = color_code
         if usage:
@@ -329,11 +310,7 @@ class CalendarService:
         return {"created_calendar": result}
 
     def set_calendar_color(self, calendar: str, color: str) -> dict:
-        """La couleur est un réglage d'affichage, pas une donnée : elle est permise
-        sur tous les calendriers, même en lecture seule, sauf les protégés."""
-        if self.config.is_protected(calendar):
-            raise ServiceError(f"« {calendar.strip()} » est protégé : aucune modification, même de couleur.")
-        ref = self._find_calendar(calendar)
+        ref = self._target_calendar(calendar)
         color_code = parse_color(color)
         self.backend.set_color(ref, color_code)
         return {"calendar": ref.name, "color": describe_color(color_code)}
@@ -348,14 +325,13 @@ class CalendarService:
             raise ServiceError(f"Calendrier « {name} » introuvable. Calendriers : {names}.")
         if len(matches) > 1:
             # Deux calendriers de même nom : impossible de savoir lequel est
-            # autorisé, donc on refuse plutôt que de deviner.
+            # visé, donc on refuse plutôt que de deviner.
             raise ServiceError(
                 f"Plusieurs calendriers s'appellent « {name} » : renomme-en un dans l'app Calendrier."
             )
         return matches[0]
 
-    def _can_write(self, cal: CalendarRef) -> bool:
-        """Modifiable = dans la liste blanche OU créé par Claude. Protégé = jamais."""
-        if self.config.is_protected(cal.name):
-            return False
-        return self.config.can_write(cal.name) or self.created.contains(cal.url)
+    def _check_name_free(self, name: str) -> None:
+        """Deux calendriers du même nom ne pourraient plus être désignés par leur nom."""
+        if any(normalize(c.name) == normalize(name) for c in self.backend.list_calendars()):
+            raise ServiceError(f"Un calendrier « {name} » existe déjà : choisis un autre nom.")

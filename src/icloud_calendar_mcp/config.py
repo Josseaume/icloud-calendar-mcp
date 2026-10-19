@@ -36,24 +36,11 @@ def normalize(name: str) -> str:
 class Config:
     apple_id: str
     timezone: ZoneInfo
-    writable_calendars: frozenset[str]  # noms normalisés
-    protected_calendars: frozenset[str]  # noms normalisés
     usages: dict[str, str] = field(default_factory=dict)  # nom normalisé -> à quoi il sert
     caldav_url: str = ICLOUD_CALDAV_URL
 
     def usage(self, calendar_name: str) -> str | None:
         return self.usages.get(normalize(calendar_name))
-
-    def is_protected(self, calendar_name: str) -> bool:
-        return normalize(calendar_name) in self.protected_calendars
-
-    def can_write(self, calendar_name: str) -> bool:
-        """Liste blanche : on n'écrit QUE dans les calendriers listés.
-
-        Un calendrier protégé reste en lecture seule même s'il est listé.
-        """
-        name = normalize(calendar_name)
-        return name in self.writable_calendars and name not in self.protected_calendars
 
 
 def config_path() -> Path:
@@ -91,15 +78,6 @@ def parse_config(raw: dict) -> Config:
     except (ZoneInfoNotFoundError, ValueError):
         raise ConfigError(f"Fuseau horaire inconnu : {tz_name!r}") from None
 
-    writable = _name_list(raw, "writable_calendars")
-    protected = _name_list(raw, "protected_calendars")
-    both = writable & protected
-    if both:
-        raise ConfigError(
-            f"Calendrier(s) à la fois modifiable(s) et protégé(s) : {sorted(both)}. "
-            "Retire-les de writable_calendars."
-        )
-
     usages = raw.get("usages", {})
     if not isinstance(usages, dict) or not all(
         isinstance(v, str) and len(v) <= 200 for v in usages.values()
@@ -109,14 +87,6 @@ def parse_config(raw: dict) -> Config:
     return Config(
         apple_id=apple_id.strip(),
         timezone=timezone,
-        writable_calendars=writable,
-        protected_calendars=protected,
         usages={normalize(k): v.strip() for k, v in usages.items()},
     )
 
-
-def _name_list(raw: dict, key: str) -> frozenset[str]:
-    value = raw.get(key, [])
-    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
-        raise ConfigError(f"{key} doit être une liste de noms de calendriers.")
-    return frozenset(normalize(v) for v in value)

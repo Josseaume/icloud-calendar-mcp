@@ -42,19 +42,6 @@ def check() -> int:
     print(f"iCloud    : connecté, {len(calendars)} calendrier(s) d'événements")
     created = CreatedCalendars(config_path().parent / "created_calendars.json")
     for cal in sorted(calendars, key=lambda c: normalize(c.name)):
-        if config.is_protected(cal.name):
-            mode = "PROTÉGÉ (lecture seule)"
-        elif config.can_write(cal.name):
-            mode = "écriture"
-        elif created.contains(cal.url):
-            mode = "écriture (créé par Claude)"
-        else:
-            mode = "lecture seule"
-        print(f"  - {cal.name:<32} {mode}")
-
-    found = {normalize(c.name) for c in calendars}
-    for name in sorted(config.writable_calendars - found):
-        print(f"Attention : le calendrier modifiable « {name} » n'existe pas sur iCloud.")
-    for name in sorted(config.protected_calendars - found):
-        print(f"Info : le calendrier protégé « {name} » n'apparaît pas en CalDAV (abonnement ?).")
+        usage = config.usage(cal.name) or created.usage(cal.url) or "(usage non renseigné)"
+        print(f"  - {cal.name:<32} {usage}")
     return 0

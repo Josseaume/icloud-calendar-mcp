@@ -4,8 +4,7 @@ from icloud_calendar_mcp.config import ConfigError, parse_config
 
 BASE = {
     "apple_id": "prenom.nom@exemple.com",
-    "writable_calendars": ["Perso"],
-    "protected_calendars": ["Cours ESIEE"],
+    "usages": {"Perso": "sport et vie perso"},
 }
 
 
@@ -13,29 +12,16 @@ def test_config_valide():
     config = parse_config(BASE)
     assert config.apple_id == "prenom.nom@exemple.com"
     assert str(config.timezone) == "Europe/Paris"
-    assert config.can_write("Perso")
 
 
-def test_liste_blanche_un_calendrier_non_liste_est_en_lecture_seule():
-    config = parse_config(BASE)
-    assert not config.can_write("Travail")
+def test_usage_insensible_a_la_casse_et_aux_espaces():
+    assert parse_config(BASE).usage("  perso ") == "sport et vie perso"
 
 
-def test_comparaison_insensible_a_la_casse_et_aux_espaces():
-    config = parse_config(BASE)
-    assert config.can_write("  perso ")
-    assert config.is_protected("cours esiee")
-
-
-def test_calendrier_protege_jamais_modifiable():
-    config = parse_config(BASE)
-    assert config.is_protected("Cours ESIEE")
-    assert not config.can_write("Cours ESIEE")
-
-
-def test_refuse_un_calendrier_a_la_fois_modifiable_et_protege():
-    with pytest.raises(ConfigError, match="protégé"):
-        parse_config({**BASE, "writable_calendars": ["Perso", "cours esiee"]})
+def test_anciennes_listes_de_droits_ignorees():
+    """Les clés de l'ancienne version (liste blanche, protégés) ne bloquent plus le démarrage."""
+    config = parse_config({**BASE, "writable_calendars": ["Perso"], "protected_calendars": ["Cours ESIEE"]})
+    assert config.apple_id == "prenom.nom@exemple.com"
 
 
 @pytest.mark.parametrize("key", ["password", "app_password", "secret", "token", "mdp"])

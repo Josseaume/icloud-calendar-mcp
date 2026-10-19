@@ -8,12 +8,10 @@ from icloud_calendar_mcp.service import ServiceError, describe_color, parse_colo
 
 def test_creer_un_calendrier_puis_y_ecrire(service, backend, created):
     result = service.create_calendar("Sport", "vert", "séances de sport")
-    assert result["created_calendar"] == {"name": "Sport", "writable": True, "color": "#63DA38FF",
-                                          "usage": "séances de sport"}
-    # Créé par Claude => modifiable, sans toucher à la config.
+    assert result["created_calendar"] == {"name": "Sport", "color": "#63DA38FF", "usage": "séances de sport"}
     service.create_event("Sport", "Basic Fit", "2026-09-28T18:00", "2026-09-28T19:30")
     cals = {c["name"]: c for c in service.list_calendars()}
-    assert cals["Sport"]["writable"] is True and cals["Sport"]["usage"] == "séances de sport"
+    assert cals["Sport"]["usage"] == "séances de sport"  # l'usage est retenu
 
 
 def test_la_memoire_survit_au_redemarrage(service, created):
@@ -23,23 +21,17 @@ def test_la_memoire_survit_au_redemarrage(service, created):
     assert oct(created.path.stat().st_mode & 0o777) == "0o600"
 
 
-def test_nom_protege_refuse(service, backend):
-    with pytest.raises(ServiceError, match="protégé"):
+def test_nom_existant_refuse(service, backend):
+    """Deux calendriers du même nom ne pourraient plus être désignés par leur nom."""
+    with pytest.raises(ServiceError, match="existe déjà"):
         service.create_calendar("cours esiee")
     assert backend.writes == []
 
 
-def test_nom_existant_refuse(service, backend):
-    with pytest.raises(ServiceError, match="existe déjà"):
-        service.create_calendar("perso")
-    assert backend.writes == []
-
-
-def test_limite_anti_emballement(service, backend):
-    for i in range(10):
+def test_plus_de_limite_de_creation(service, backend):
+    for i in range(12):
         service.create_calendar(f"Cal {i}")
-    with pytest.raises(ServiceError, match="Limite"):
-        service.create_calendar("Un de trop")
+    assert len([w for w in backend.writes if w[0] == "make_calendar"]) == 12
 
 
 def test_couleur_calendrier_modifiable(service, backend):
@@ -47,19 +39,10 @@ def test_couleur_calendrier_modifiable(service, backend):
     assert backend.writes == [("set_color", "Perso", "#CC73E1FF")]
 
 
-def test_couleur_refusee_sur_cours_esiee(service, backend):
-    with pytest.raises(ServiceError, match="protégé"):
-        service.set_calendar_color("Cours ESIEE", "rouge")
-    assert backend.writes == []
-
-
-def test_couleur_permise_sur_un_calendrier_en_lecture_seule(service, backend):
-    """Bug remonté par Arthur : « Autre » est en lecture seule, mais sa couleur
-    n'est qu'un réglage d'affichage. Ses événements, eux, restent protégés."""
-    assert service.set_calendar_color("Autre", "marron")["color"] == "marron"
-    with pytest.raises(ServiceError, match="lecture seule"):
-        service.create_event("Autre", "x", "2026-09-28T18:00", "2026-09-28T19:00")
-    assert backend.writes == [("set_color", "Autre", "#A2845EFF")]
+@pytest.mark.parametrize("calendar", ["Cours ESIEE", "Autre"])
+def test_couleur_modifiable_partout(service, backend, calendar):
+    assert service.set_calendar_color(calendar, "rouge")["color"] == "rouge"
+    assert backend.writes == [("set_color", calendar, "#FF2968FF")]
 
 
 def test_couleur_visible_dans_la_liste(service, backend):
@@ -78,15 +61,6 @@ def test_couleur_visible_dans_la_liste(service, backend):
 ])
 def test_describe_color(code, expected):
     assert describe_color(code) == expected
-
-
-def test_fichier_memoire_ne_rend_pas_esiee_modifiable(service, backend, created):
-    """Même si l'adresse de Cours ESIEE se retrouvait dans le fichier mémoire,
-    la protection gagne."""
-    esiee = next(c for c in backend.calendars if c.name == "Cours ESIEE")
-    created.add(esiee.url, "Cours ESIEE", None)
-    with pytest.raises(ServiceError, match="protégé"):
-        service.create_event("Cours ESIEE", "x", "2026-09-28T18:00", "2026-09-28T19:00")
 
 
 @pytest.mark.parametrize("value,expected", [("Vert", "#63DA38FF"), ("#1badf8", "#1BADF8FF"), ("1BADF8", "#1BADF8FF")])

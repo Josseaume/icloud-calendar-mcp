@@ -180,12 +180,9 @@ def describe_when(start: datetime | date, end: datetime | date, all_day: bool) -
 # --- écriture -------------------------------------------------------------------
 
 PRODID = "-//Arthur//icloud-calendar-mcp//FR"
-TITLE_MAX, LOCATION_MAX, NOTES_MAX = 200, 300, 4000
-MAX_DURATION = timedelta(days=14)
-ALERT_MAX_MINUTES = 7 * 24 * 60
 
 
-def clean_text(value: str | None, field: str, max_len: int, multiline: bool = False) -> str | None:
+def clean_text(value: str | None, multiline: bool = False) -> str | None:
     """Nettoie un texte venant de Claude avant de l'écrire dans iCloud.
 
     On retire les caractères de contrôle invisibles (sauf les retours à la
@@ -201,8 +198,6 @@ def clean_text(value: str | None, field: str, max_len: int, multiline: bool = Fa
     ).strip()
     if not multiline:
         text = " ".join(text.split())
-    if len(text) > max_len:
-        raise EventInputError(f"{field} trop long ({max_len} caractères maximum).")
     return text
 
 
@@ -216,8 +211,6 @@ def event_times(start: str, end: str | None, all_day: bool, tz: ZoneInfo) -> tup
         end_day = end_value.date() if isinstance(end_value, datetime) else (end_value or start_day)
         if end_day < start_day:
             raise EventInputError("Le dernier jour doit être le même jour ou après le premier.")
-        if end_day - start_day > MAX_DURATION:
-            raise EventInputError("Durée trop longue (14 jours maximum).")
         return start_day, end_day
 
     if not isinstance(start_value, datetime) or (end_value is not None and not isinstance(end_value, datetime)):
@@ -231,8 +224,6 @@ def event_times(start: str, end: str | None, all_day: bool, tz: ZoneInfo) -> tup
 def check_duration(start: datetime, end: datetime) -> None:
     if end <= start:
         raise EventInputError("La fin doit être après le début.")
-    if end - start > MAX_DURATION:
-        raise EventInputError("Durée trop longue (14 jours maximum) : vérifie les dates.")
 
 
 def build_ical(*, uid: str, title: str, start: datetime | date, end: datetime | date, all_day: bool,
@@ -243,8 +234,8 @@ def build_ical(*, uid: str, title: str, start: datetime | date, end: datetime | 
     retours à la ligne et les « ; », donc un titre piégé ne peut pas ajouter
     de ligne (par exemple un invité) dans le fichier.
     """
-    if alert_minutes is not None and not 0 <= alert_minutes <= ALERT_MAX_MINUTES:
-        raise EventInputError("Rappel : entre 0 et 10080 minutes (une semaine) avant le début.")
+    if alert_minutes is not None and alert_minutes < 0:
+        raise EventInputError("Rappel : un nombre de minutes positif (0 = au début de l'événement).")
 
     event = icalendar.Event()
     event.add("uid", uid)

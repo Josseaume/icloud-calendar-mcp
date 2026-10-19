@@ -13,8 +13,6 @@ from icloud_calendar_mcp.service import CalendarService
 
 CONFIG = {
     "apple_id": "prenom.nom@exemple.com",
-    "writable_calendars": ["Perso", "Travaille"],
-    "protected_calendars": ["Cours ESIEE"],
     "usages": {"Perso": "sport et vie perso"},
 }
 

@@ -110,18 +110,20 @@ async def test_fenetre_macos_refus(service, backend, basic_fit):
     assert still_there(backend, basic_fit)
 
 
-async def test_cours_esiee_refuse_sans_meme_poser_la_question(service, backend, paris):
+async def test_cours_esiee_supprimable_apres_confirmation(service, backend, paris):
+    """Plus de calendrier protégé, mais la question est toujours posée à Arthur."""
     backend.add("Cours ESIEE", "c.ics", make_ics("c", "Pentest", at(paris, 2026, 9, 28, 8), at(paris, 2026, 9, 28, 10)))
     questions = []
     result = await delete(service, {"calendar": "Cours ESIEE", "event_id": "c.ics"},
                           elicitation_callback=elicitation("accept", False, questions))
-    assert result.is_error and "protégé" in result.content[0].text
-    assert questions == [] and backend.writes == []
+    assert '"deleted": true' in result.content[0].text
+    assert "« Pentest »" in questions[0] and "Calendrier : Cours ESIEE" in questions[0]
+    assert backend.writes == [("delete", "Cours ESIEE", "c.ics")]
 
 
-async def test_calendrier_en_lecture_seule_refuse(service, backend):
-    result = await delete(service, {"calendar": "Autre", "event_id": "x.ics"})
-    assert result.is_error and "lecture seule" in result.content[0].text
+async def test_calendrier_inconnu_refuse_sans_question(service, backend):
+    result = await delete(service, {"calendar": "Vacances", "event_id": "x.ics"})
+    assert result.is_error and "introuvable" in result.content[0].text
 
 
 async def test_recurrent_refuse(service, backend, paris):

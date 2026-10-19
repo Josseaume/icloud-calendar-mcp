@@ -91,9 +91,11 @@ class CaldavBackend:
         except BackendError:
             raise
         except caldav_error.AuthorizationError:
+            # 401/403 : mauvais identifiants, ou écriture refusée par iCloud lui-même
+            # (calendrier partagé en lecture seule par quelqu'un d'autre).
             raise BackendError(
-                "iCloud refuse la connexion : Apple ID ou mot de passe pour app "
-                "incorrect, ou mot de passe révoqué."
+                "iCloud refuse l'accès : Apple ID ou mot de passe pour app incorrect ou "
+                "révoqué, ou calendrier partagé en lecture seule par son propriétaire."
             ) from None
         except caldav_error.NotFoundError:
             raise BackendError("Élément introuvable sur iCloud (supprimé entre-temps ?).") from None

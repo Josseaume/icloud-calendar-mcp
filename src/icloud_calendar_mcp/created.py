@@ -1,13 +1,9 @@
-"""Mémoire des calendriers créés par Claude.
+"""Mémoire des calendriers créés par Claude, et de leur usage.
 
-Claude a le droit d'écrire dans les calendriers qu'il a lui-même créés : ils
-sont neufs, il n'y a rien d'ancien à y protéger. On les reconnaît au chemin
-de leur adresse CalDAV (qui ne change pas si tu les renommes), noté dans :
+Quand Claude crée un calendrier, il note à quoi il sert (« séances de sport »),
+pour savoir plus tard où ranger un événement. On le reconnaît au chemin de
+son adresse CalDAV (qui ne change pas si tu le renommes), noté dans :
     ~/.config/icloud-calendar-mcp/created_calendars.json
-
-Ce fichier ne peut qu'AJOUTER des droits sur des calendriers créés par le
-serveur : les calendriers protégés (Cours ESIEE) restent protégés quoi qu'il
-contienne.
 """
 
 import json
@@ -16,10 +12,6 @@ import tempfile
 from pathlib import Path
 
 from .backend import calendar_key
-
-# Limite anti-emballement : si Claude se mettait à créer des calendriers en
-# boucle (bug, texte piégé...), il serait arrêté au bout de 10.
-MAX_CREATED = 10
 
 
 class CreatedCalendars:
@@ -32,7 +24,7 @@ class CreatedCalendars:
         except FileNotFoundError:
             return {}
         except (OSError, ValueError):
-            return {}  # fichier illisible : on n'accorde aucun droit
+            return {}  # fichier illisible : on repart de zéro
         if not isinstance(data, dict):
             return {}
         return {calendar_key(url): info for url, info in data.items()}
@@ -42,9 +34,6 @@ class CreatedCalendars:
 
     def usage(self, url: str) -> str | None:
         return self.load().get(calendar_key(url), {}).get("usage")
-
-    def count(self) -> int:
-        return len(self.load())
 
     def add(self, url: str, name: str, usage: str | None) -> None:
         data = self.load()

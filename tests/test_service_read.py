@@ -4,12 +4,10 @@ from conftest import FakeBackend, at, make_ics
 from icloud_calendar_mcp.service import CalendarService, ServiceError
 
 
-def test_list_calendars_indique_droits_et_usage(service):
+def test_list_calendars_indique_couleur_et_usage(service):
     cals = {c["name"]: c for c in service.list_calendars()}
-    assert cals["Perso"] == {"name": "Perso", "writable": True, "color": "bleu", "usage": "sport et vie perso"}
-    assert cals["Cours ESIEE"]["writable"] is False
-    assert cals["Cours ESIEE"]["protected"] is True
-    assert cals["Autre"]["writable"] is False
+    assert cals["Perso"] == {"name": "Perso", "color": "bleu", "usage": "sport et vie perso"}
+    assert cals["Cours ESIEE"] == {"name": "Cours ESIEE", "color": "bleu"}
 
 
 def test_list_events_tous_calendriers_tries(service, backend, paris):
