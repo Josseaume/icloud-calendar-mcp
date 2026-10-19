@@ -78,6 +78,10 @@ class DeleteConfirmation(BaseModel):
 
 ELICIT_FOOTER = "\n\nAccepter = supprimer · Refuser = garder"
 
+# Paramètres communs à la modification et à la suppression d'un événement récurrent.
+OCCURRENCE = Field(description="Événement récurrent : l'occurrence visée (champ occurrence de list_events)")
+WHOLE_SERIES = Field(description="Événement récurrent : true = toute la série")
+
 
 def client_can_ask_user(ctx: Context) -> bool:
     """Le client MCP sait-il afficher une question à Arthur (« élicitation ») ?"""
@@ -157,11 +161,18 @@ def build_server(
         end: Annotated[str | None, Field(description="Nouvelle fin (journée entière : dernier jour inclus)")] = None,
         location: Annotated[str | None, Field(description="Nouveau lieu ; chaîne vide = supprimer")] = None,
         notes: Annotated[str | None, Field(description="Nouvelles notes ; chaîne vide = supprimer")] = None,
+        occurrence: Annotated[str | None, OCCURRENCE] = None,
+        whole_series: Annotated[bool, WHOLE_SERIES] = False,
     ) -> dict:
         """Modifie un événement existant (seuls les champs fournis changent).
-        Refusé pour les événements récurrents ou avec invités."""
+        Début et fin en dates seules = journée entière, avec heure = horaire : on
+        peut passer de l'un à l'autre. Événement récurrent : donne `occurrence`
+        (une seule date) ou whole_series=true (toute la série ; avec start/end,
+        toutes les dates sont décalées comme l'occurrence donnée en repère).
+        Événement avec invités : iCloud peut leur notifier le changement."""
         with _tool_errors():
-            return service.update_event(calendar, event_id, title, start, end, location, notes)
+            return service.update_event(calendar, event_id, title, start, end, location, notes,
+                                        occurrence, whole_series)
 
     @mcp.tool(title="Créer un calendrier", annotations=CREATE)
     def create_calendar(
@@ -194,10 +205,11 @@ def build_server(
     # `target` et `confirmation`. Claude ne voit que `calendar` et `event_id` :
     # il n'a aucun moyen de fournir lui-même une confirmation.
 
-    def load_deletion_target(calendar: str, event_id: str) -> DeletionTarget:
+    def load_deletion_target(calendar: str, event_id: str, occurrence: str | None,
+                             whole_series: bool) -> DeletionTarget:
         """Lecture de l'événement à supprimer (et de sa version)."""
         with _tool_errors():
-            return service.prepare_deletion(calendar, event_id)
+            return service.prepare_deletion(calendar, event_id, occurrence, whole_series)
 
     def ask_confirmation(
         target: Annotated[DeletionTarget, Resolve(load_deletion_target)],
@@ -217,11 +229,14 @@ def build_server(
         target: Annotated[DeletionTarget, Resolve(load_deletion_target)],
         confirmation: Annotated[ElicitationResult[DeleteConfirmation], Resolve(ask_confirmation)],
         ctx: Context,
+        occurrence: Annotated[str | None, OCCURRENCE] = None,
+        whole_series: Annotated[bool, WHOLE_SERIES] = False,
     ) -> dict:
         """Supprime un événement. Arthur confirme lui-même (question affichée par
         Claude Code, ou fenêtre macOS). Si « deleted » vaut false, explique-lui la
-        raison donnée et ne réessaie pas sans qu'il le redemande. Refusé pour les
-        événements récurrents ou avec invités."""
+        raison donnée et ne réessaie pas sans qu'il le redemande. Événement
+        récurrent : donne `occurrence` (une seule date) ou whole_series=true
+        (toute la série)."""
         if isinstance(confirmation, AcceptedElicitation) and not confirmation.data.garder:
             with _tool_errors():
                 return service.delete_event(target)

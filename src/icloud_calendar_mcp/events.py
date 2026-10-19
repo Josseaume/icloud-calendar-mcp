@@ -37,6 +37,9 @@ class EventInfo:
     notes: str | None = None
     recurring: bool = False
     has_attendees: bool = False
+    # Date d'origine d'une occurrence de série : c'est elle qu'on redonne pour
+    # modifier ou supprimer CETTE occurrence (elle ne change pas si on la déplace).
+    occurrence: datetime | date | None = None
 
     def to_dict(self) -> dict:
         data = {
@@ -54,6 +57,8 @@ class EventInfo:
             data["notes"] = self.notes[:NOTES_PREVIEW] + ("…" if len(self.notes) > NOTES_PREVIEW else "")
         if self.recurring:
             data["recurring"] = True
+        if self.occurrence is not None:
+            data["occurrence"] = self.occurrence.isoformat()
         if self.has_attendees:
             data["has_attendees"] = True
         return data
@@ -88,6 +93,13 @@ def from_component(comp: icalendar.Component, calendar: str, event_id: str, tz: 
     else:
         start, end = to_local(start, tz), to_local(end, tz)
 
+    recurring = any(key in comp for key in ("RRULE", "RDATE", "RECURRENCE-ID"))
+    if "RECURRENCE-ID" in comp:
+        original = comp.decoded("RECURRENCE-ID")
+        occurrence = to_local(original, tz) if isinstance(original, datetime) else original
+    else:
+        occurrence = start if recurring else None
+
     return EventInfo(
         calendar=calendar,
         event_id=event_id,
@@ -97,8 +109,9 @@ def from_component(comp: icalendar.Component, calendar: str, event_id: str, tz: 
         all_day=all_day,
         location=_text(comp, "LOCATION"),
         notes=_text(comp, "DESCRIPTION"),
-        recurring=any(key in comp for key in ("RRULE", "RDATE", "RECURRENCE-ID")),
+        recurring=recurring,
         has_attendees=any(key in comp for key in ("ATTENDEE", "ORGANIZER")),
+        occurrence=occurrence,
     )
 
 

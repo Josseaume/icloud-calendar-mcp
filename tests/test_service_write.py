@@ -157,20 +157,12 @@ def test_path_traversal_refuse(service, backend):
     assert backend.writes == []
 
 
-def test_evenement_recurrent_refuse(service, backend, paris):
-    backend.add("Perso", "r.ics", make_ics("r", "Hebdo", at(paris, 2026, 9, 28, 8), at(paris, 2026, 9, 28, 9),
-                                         rrule={"freq": "weekly"}))
-    with pytest.raises(ServiceError, match="récurrent"):
-        service.update_event("Perso", "r.ics", title="x")
-    assert backend.writes == []
-
-
-def test_evenement_avec_invites_refuse(service, backend, paris):
+def test_evenement_avec_invites_modifiable_avec_avertissement(service, backend, paris):
     backend.add("Perso", "i.ics", make_ics("i", "Réunion", at(paris, 2026, 9, 28, 8), at(paris, 2026, 9, 28, 9),
                                          attendee="mailto:collegue@exemple.com"))
-    with pytest.raises(ServiceError, match="invités"):
-        service.update_event("Perso", "i.ics", title="x")
-    assert backend.writes == []
+    result = service.update_event("Perso", "i.ics", title="Réunion projet")
+    assert result["updated"]["title"] == "Réunion projet"
+    assert "invités" in result["warning"]
 
 
 def test_rien_a_modifier(service, basic_fit):
@@ -178,7 +170,21 @@ def test_rien_a_modifier(service, basic_fit):
         service.update_event("Perso", basic_fit["event_id"])
 
 
-def test_journee_entiere_vers_horaire_refuse(service):
+def test_journee_entiere_vers_horaire(service):
     created = service.create_event("Perso", "Off", "2026-10-02", all_day=True)["created"]
-    with pytest.raises(EventInputError, match="journée entière"):
+    updated = service.update_event("Perso", created["event_id"], start="2026-10-02T10:00",
+                                   end="2026-10-02T12:00")["updated"]
+    assert updated["all_day"] is False
+    assert updated["when"] == "vendredi 2 octobre 2026, 10:00 – 12:00"
+
+
+def test_journee_entiere_vers_horaire_demande_la_fin(service):
+    created = service.create_event("Perso", "Off", "2026-10-02", all_day=True)["created"]
+    with pytest.raises(EventInputError, match="début ET la fin"):
         service.update_event("Perso", created["event_id"], start="2026-10-02T10:00")
+
+
+def test_horaire_vers_journee_entiere(service, basic_fit):
+    updated = service.update_event("Perso", basic_fit["event_id"], start="2026-09-28")["updated"]
+    assert updated["all_day"] is True
+    assert updated["when"] == "lundi 28 septembre 2026 (journée entière)"

@@ -56,7 +56,8 @@ def still_there(backend, event_id):
 async def test_claude_ne_peut_pas_fournir_la_confirmation(service):
     async with Client(build_server(service)) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(tools["delete_event"].input_schema["properties"]) == {"calendar", "event_id"}
+    assert set(tools["delete_event"].input_schema["properties"]) == {
+        "calendar", "event_id", "occurrence", "whole_series"}
     assert tools["delete_event"].annotations.destructive_hint is True
 
 
@@ -126,11 +127,12 @@ async def test_calendrier_inconnu_refuse_sans_question(service, backend):
     assert result.is_error and "introuvable" in result.content[0].text
 
 
-async def test_recurrent_refuse(service, backend, paris):
+async def test_recurrent_sans_preciser_la_portee(service, backend, paris):
+    """Une série : Claude doit dire s'il vise une date ou toute la série, sinon rien."""
     backend.add("Perso", "r.ics", make_ics("r", "Hebdo", at(paris, 2026, 9, 28, 8), at(paris, 2026, 9, 28, 9),
                                          rrule={"freq": "weekly"}))
     result = await delete(service, {"calendar": "Perso", "event_id": "r.ics"})
-    assert result.is_error and "récurrent" in result.content[0].text
+    assert result.is_error and "whole_series" in result.content[0].text
     assert backend.writes == []
 
 

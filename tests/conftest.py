@@ -89,6 +89,16 @@ class FakeBackend:
         del store[event_id]
         self.writes.append(("delete", ref.name, event_id))
 
+    def replace(self, ref, event_id, ics, etag):
+        validate_event_id(event_id)
+        store = self._ref(ref)
+        if event_id not in store:
+            raise BackendError("L'événement n'existe plus (déjà supprimé ?).")
+        if etag and etag_of(store[event_id]) != etag:
+            raise BackendError("L'événement a été modifié ailleurs depuis la confirmation : rien n'a été supprimé.")
+        store[event_id] = ics
+        self.writes.append(("replace", ref.name, event_id))
+
     def make_calendar(self, name, color):
         ref = CalendarRef(name=name, url=f"https://fake/new-{len(self.calendars)}/")
         self.calendars.append(ref)

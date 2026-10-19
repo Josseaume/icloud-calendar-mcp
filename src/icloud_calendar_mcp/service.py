@@ -7,6 +7,7 @@ Tous les calendriers sont modifiables ; seule la suppression demande l'accord
 d'Arthur (voir server.py).
 """
 
+import copy
 import re
 import uuid
 from collections.abc import Callable
@@ -30,6 +31,17 @@ from .events import (
     parse_when,
     range_bounds,
     replace_prop,
+    to_local,
+)
+from .recurrence import (
+    duration_of,
+    exclude_occurrence,
+    has_attendees,
+    master_of,
+    occurrence_vevent,
+    pick_scope,
+    shift_series,
+    vevents,
 )
 
 # Une recherche couvre au plus ~3 mois : au-delà, Claude doit découper.
@@ -75,13 +87,18 @@ class ServiceError(RuntimeError):
 
 @dataclass(frozen=True)
 class DeletionTarget:
-    """Ce qui sera supprimé si Arthur confirme : l'événement ET sa version (etag)."""
+    """Ce qui sera supprimé si Arthur confirme : l'événement ET sa version (etag).
+
+    `replacement` : pour une seule occurrence d'une série, le nouveau contenu
+    de la série (sans cette date), enregistré à la place d'une suppression.
+    """
 
     calendar: CalendarRef
     event_id: str
     etag: str | None
     summary: dict
     question: str
+    replacement: str | None = None
 
 
 class CalendarService:
@@ -162,7 +179,8 @@ class CalendarService:
 
     def update_event(self, calendar: str | None, event_id: str, title: str | None = None,
                      start: str | None = None, end: str | None = None,
-                     location: str | None = None, notes: str | None = None) -> dict:
+                     location: str | None = None, notes: str | None = None,
+                     occurrence: str | None = None, whole_series: bool = False) -> dict:
         target = self._target_calendar(calendar)
         validate_event_id(event_id)
         if all(v is None for v in (title, start, end, location, notes)):
@@ -175,50 +193,78 @@ class CalendarService:
         notes = clean_text(notes, multiline=True)
         new_start = parse_when(start, tz) if start else None
         new_end = parse_when(end, tz) if end else None
+        occ = parse_when(occurrence, tz) if occurrence else None
         now = self.clock()
 
-        def mutate(ical: icalendar.Calendar) -> EventInfo:
-            # Ces vérifications portent sur la version FRAÎCHEMENT relue, celle
-            # qui sera enregistrée : pas de décalage possible entre contrôle et écriture.
-            vevent = self._editable_vevent(ical)
-            if title is not None:
-                replace_prop(vevent, "SUMMARY", title)
-            if location is not None:
-                replace_prop(vevent, "LOCATION", location)  # "" = supprimer le lieu
-            if notes is not None:
-                replace_prop(vevent, "DESCRIPTION", notes)  # "" = supprimer les notes
+        def mutate(ical: icalendar.Calendar) -> dict:
+            # Tout est décidé sur la version FRAÎCHEMENT relue, celle qui sera
+            # enregistrée : pas de décalage possible entre contrôle et écriture.
+            scope = pick_scope(ical, occ, whole_series)
+            if scope == "occurrence":
+                touched = [occurrence_vevent(ical, occ, tz)]
+            elif scope == "series":
+                touched = vevents(ical)  # le maître et toutes ses exceptions
+            else:
+                touched = vevents(ical)[:1]
+            for vevent in touched:
+                if title is not None:
+                    replace_prop(vevent, "SUMMARY", title)
+                if location is not None:
+                    replace_prop(vevent, "LOCATION", location)  # "" = supprimer le lieu
+                if notes is not None:
+                    replace_prop(vevent, "DESCRIPTION", notes)  # "" = supprimer les notes
+                replace_prop(vevent, "DTSTAMP", now)
+                replace_prop(vevent, "LAST-MODIFIED", now)
             if new_start is not None or new_end is not None:
-                self._move(vevent, new_start, new_end)
-            replace_prop(vevent, "DTSTAMP", now)
-            replace_prop(vevent, "LAST-MODIFIED", now)
+                if scope == "series":
+                    shift_series(ical, occ, new_start, new_end, tz)
+                else:
+                    self._move(touched[0], new_start, new_end)
             ical.add_missing_timezones()
-            return from_component(vevent, target.name, event_id, tz)
+            shown = (master_of(ical) if scope == "series" else None) or touched[0]
+            return {"info": from_component(shown, target.name, event_id, tz),
+                    "scope": scope, "attendees": has_attendees(ical)}
 
-        updated = self.backend.update(target, event_id, mutate)
-        return {"updated": updated.to_dict()}
+        outcome = self.backend.update(target, event_id, mutate)
+        result = {"updated": outcome["info"].to_dict()}
+        if outcome["scope"] == "series":
+            result["scope"] = "toute la série (« when » = première occurrence)"
+        elif outcome["scope"] == "occurrence":
+            result["scope"] = "cette occurrence seulement"
+        if outcome["attendees"]:
+            result["warning"] = "Événement avec invités : iCloud peut leur envoyer la modification."
+        return result
 
     def _move(self, vevent: icalendar.Component, new_start, new_end) -> None:
-        """Change les horaires. Si seul le début change, la durée est conservée."""
-        old_start = vevent.decoded("DTSTART")
-        all_day = not isinstance(old_start, datetime)
-        if "DTEND" in vevent:
-            old_end = vevent.decoded("DTEND")
-        elif "DURATION" in vevent:
-            old_end = old_start + vevent.decoded("DURATION")
-        else:
-            old_end = old_start + (timedelta(days=1) if all_day else timedelta(0))
+        """Change les horaires. Si seul le début change, la durée est conservée.
 
-        for value in (new_start, new_end):
-            if value is not None and isinstance(value, datetime) == all_day:
+        Passer d'une journée entière à un horaire (ou l'inverse) se fait en
+        donnant des dates seules (2026-10-02) ou des heures (2026-10-02T10:00).
+        """
+        old_start = vevent.decoded("DTSTART")
+        was_all_day = not isinstance(old_start, datetime)
+        old_end = old_start + duration_of(vevent)
+        kinds = {isinstance(v, datetime) for v in (new_start, new_end) if v is not None}
+        if len(kinds) > 1:
+            raise EventInputError("Début et fin : deux dates (journée entière) ou deux heures, pas un mélange.")
+        all_day = not kinds.pop()
+
+        if all_day == was_all_day:
+            start = new_start if new_start is not None else old_start
+            if new_end is not None:
+                end = new_end + timedelta(days=1) if all_day else new_end  # fin de journée entière : lendemain
+            else:
+                end = start + (old_end - old_start)
+        elif all_day:  # horaire -> journée entière
+            start = new_start if new_start is not None else to_local(old_start, self.config.timezone).date()
+            end = (new_end if new_end is not None else start) + timedelta(days=1)
+        else:  # journée entière -> horaire
+            if new_start is None or new_end is None:
                 raise EventInputError(
-                    "Pour passer d'une journée entière à un horaire (ou l'inverse), "
-                    "supprime l'événement et recrée-le."
+                    "Pour passer d'une journée entière à un horaire, donne le début ET la fin "
+                    "avec l'heure (2026-10-02T10:00)."
                 )
-        start = new_start if new_start is not None else old_start
-        if new_end is not None:
-            end = new_end + timedelta(days=1) if all_day else new_end  # fin de journée entière : lendemain
-        else:
-            end = start + (old_end - old_start)
+            start, end = new_start, new_end
         if all_day:
             if end <= start:
                 raise EventInputError("Le dernier jour doit être le même jour ou après le premier.")
@@ -245,21 +291,6 @@ class CalendarService:
             return start < now
         return start < now.date()
 
-    def _editable_vevent(self, ical: icalendar.Calendar, action: str = "modifier") -> icalendar.Component:
-        """Refuse les cas où modifier/supprimer aurait des effets inattendus."""
-        vevents = list(ical.walk("VEVENT"))
-        if len(vevents) != 1 or any(k in vevents[0] for k in ("RRULE", "RDATE", "RECURRENCE-ID")):
-            raise ServiceError(
-                f"Événement récurrent : impossible de le {action} ici (risque de toucher toute "
-                "la série). Fais-le dans l'app Calendrier."
-            )
-        if any(k in vevents[0] for k in ("ATTENDEE", "ORGANIZER")):
-            raise ServiceError(
-                f"Événement avec invités : le {action} enverrait des notifications à d'autres "
-                "personnes. Fais-le dans l'app Calendrier."
-            )
-        return vevents[0]
-
     def _target_calendar(self, name: str | None) -> CalendarRef:
         """Le calendrier visé par une écriture : il doit être nommé, pas deviné."""
         if not name or not name.strip():
@@ -268,26 +299,58 @@ class CalendarService:
 
     # --- suppression ------------------------------------------------------------
 
-    def prepare_deletion(self, calendar: str | None, event_id: str) -> DeletionTarget:
+    def prepare_deletion(self, calendar: str | None, event_id: str, occurrence: str | None = None,
+                         whole_series: bool = False) -> DeletionTarget:
         """Lit l'événement et prépare la question de confirmation. Ne supprime rien."""
         target = self._target_calendar(calendar)
         validate_event_id(event_id)
+        tz = self.config.timezone
+        occ = parse_when(occurrence, tz) if occurrence else None
         ical, etag = self.backend.get(target, event_id)
-        vevent = self._editable_vevent(ical, action="supprimer")
-        info = from_component(vevent, target.name, event_id, self.config.timezone).to_dict()
+        scope = pick_scope(ical, occ, whole_series)
+        attendees = has_attendees(ical)
+        replacement = None
+
+        if scope == "occurrence":
+            # L'occurrence telle qu'elle apparaît (calculée sur une copie, pour la question).
+            shown = occurrence_vevent(copy.deepcopy(ical), occ, tz)
+            if exclude_occurrence(ical, occ, tz):
+                master = master_of(ical)
+                if master is not None:
+                    replace_prop(master, "SEQUENCE", int(master.get("SEQUENCE", 0)) + 1)
+                    replace_prop(master, "LAST-MODIFIED", self.clock())
+                replacement = ical.to_ical().decode()
+            what = "cette occurrence (les autres dates de la série sont gardées)"
+        elif scope == "series":
+            shown = master_of(ical) or vevents(ical)[0]
+            what = "toute cette série (toutes ses dates)"
+        else:
+            shown = vevents(ical)[0]
+            what = "cet événement"
+
+        info = from_component(shown, target.name, event_id, tz).to_dict()
+        if scope != "single":
+            info["scope"] = what
         # Titre ramené sur une ligne et raccourci : il vient d'iCloud, peut-être
         # d'un tiers, et ne doit pas pouvoir « réécrire » la question affichée.
         title = " ".join(info["title"].split())[:120]
+        when = f"Série qui commence le {info['when']}" if scope == "series" else info["when"]
         question = (
-            "Claude demande à supprimer cet événement de ton agenda iCloud :\n\n"
-            f"« {title} »\n{info['when']}\nCalendrier : {target.name}\n\n"
-            "La suppression est définitive (Mac et iPhone)."
+            f"Claude demande à supprimer {what} de ton agenda iCloud :\n\n"
+            f"« {title} »\n{when}\nCalendrier : {target.name}\n\n"
+            + ("Il y a des invités : iCloud peut les prévenir.\n" if attendees else "")
+            + "La suppression est définitive (Mac et iPhone)."
         )
-        return DeletionTarget(calendar=target, event_id=event_id, etag=etag, summary=info, question=question)
+        return DeletionTarget(calendar=target, event_id=event_id, etag=etag, summary=info,
+                              question=question, replacement=replacement)
 
     def delete_event(self, target: DeletionTarget) -> dict:
         """À n'appeler qu'APRÈS la confirmation d'Arthur (voir server.py)."""
-        self.backend.delete(target.calendar, target.event_id, target.etag)
+        if target.replacement is not None:
+            # Une occurrence : on réenregistre la série sans elle, si elle n'a pas changé.
+            self.backend.replace(target.calendar, target.event_id, target.replacement, target.etag)
+        else:
+            self.backend.delete(target.calendar, target.event_id, target.etag)
         return {"deleted": True, "event": target.summary}
 
     # --- gestion des calendriers ----------------------------------------------

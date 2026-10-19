@@ -205,7 +205,9 @@ class CaldavBackend:
         with event.edit_icalendar_instance() as ical:
             result = mutate(ical)
         with self._errors():
-            event.save()
+            # only_this_recurrence=False : on envoie le fichier tel quel (série complète,
+            # exceptions comprises) ; sinon caldav tente sa propre fusion des occurrences.
+            event.save(only_this_recurrence=False)
         return result
 
     def get(self, ref: CalendarRef, event_id: str) -> tuple[icalendar.Calendar, str | None]:
@@ -214,6 +216,28 @@ class CaldavBackend:
         with self._errors():
             event = self._calendar(ref).event_by_url(url)
             return event.get_icalendar_instance(), event.etag
+
+    def replace(self, ref: CalendarRef, event_id: str, ics: str, etag: str | None) -> None:
+        """Réécrit l'événement SEULEMENT s'il est encore dans la version `etag`.
+
+        Sert à retirer une occurrence d'une série après confirmation : comme pour
+        la suppression, iCloud refuse (412) si la série a changé entre-temps.
+        """
+        url = event_url(ref, event_id)
+        headers = {"Content-Type": "text/calendar; charset=utf-8"}
+        if etag:
+            headers["If-Match"] = etag
+        with self._errors():
+            self._get_principal()
+            response = self._client.request(url, "PUT", ics, headers)
+            if response.status == 412:
+                raise BackendError(
+                    "L'événement a été modifié ailleurs depuis la confirmation : rien n'a été supprimé."
+                )
+            if response.status == 404:
+                raise BackendError("L'événement n'existe plus (déjà supprimé ?).")
+            if response.status not in (200, 201, 204):
+                raise BackendError(f"iCloud a refusé la modification (HTTP {response.status}).")
 
     def delete(self, ref: CalendarRef, event_id: str, etag: str | None) -> None:
         """Supprime l'événement SEULEMENT s'il est encore dans la version `etag`.
