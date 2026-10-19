@@ -1,8 +1,11 @@
 import json
 
 import pytest
+from mcp import Client
+from mcp_types import ElicitResult
 
 from icloud_calendar_mcp.events import EventInputError
+from icloud_calendar_mcp.server import build_server
 from icloud_calendar_mcp.service import ServiceError, describe_color, parse_color
 
 
@@ -78,3 +81,82 @@ def test_reconnu_meme_si_icloud_change_de_serveur(created):
     created.add("https://p130-caldav.icloud.com:443/123/calendars/abc/", "Sport", None)
     assert created.contains("https://caldav.icloud.com/123/calendars/abc/")
     assert not created.contains("https://caldav.icloud.com/123/calendars/autre/")
+
+
+# --- renommer -----------------------------------------------------------------------
+
+
+def test_renommer_garde_l_usage_de_la_config(service, backend):
+    result = service.rename_calendar("Perso", "Vie perso")
+    assert result["renamed"] == {"calendar": "Vie perso", "previous_name": "Perso", "usage": "sport et vie perso"}
+    cals = {c["name"]: c for c in service.list_calendars()}
+    assert "Perso" not in cals
+    assert cals["Vie perso"]["usage"] == "sport et vie perso"  # l'usage a suivi
+
+
+def test_renommer_un_calendrier_cree(service, backend):
+    service.create_calendar("Sport", usage="séances de sport")
+    service.rename_calendar("sport", "Salle")
+    assert {c["name"]: c for c in service.list_calendars()}["Salle"]["usage"] == "séances de sport"
+
+
+def test_renommer_vers_un_nom_pris_refuse(service, backend):
+    with pytest.raises(ServiceError, match="existe déjà"):
+        service.rename_calendar("Perso", "travaille")
+    assert backend.writes == []
+
+
+def test_changer_seulement_la_casse(service, backend):
+    service.rename_calendar("Autre", "AUTRE")
+    assert backend.writes == [("rename_calendar", "Autre", "AUTRE")]
+
+
+# --- supprimer (la confirmation passe par le serveur MCP) -------------------------------
+
+async_test = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+async def delete_calendar(service, calendar, action, garder=False, questions=None):
+    async def callback(context, params):
+        if questions is not None:
+            questions.append(params.message)
+        return ElicitResult(action=action, content={"garder": garder} if action == "accept" else None)
+    async with Client(build_server(service), elicitation_callback=callback) as client:
+        return await client.call_tool("delete_calendar", {"calendar": calendar})
+
+
+@async_test
+async def test_supprimer_un_calendrier_apres_confirmation(service, backend, created):
+    service.create_calendar("Sport", usage="séances de sport")
+    questions = []
+    result = await delete_calendar(service, "Sport", "accept", questions=questions)
+    assert json.loads(result.content[0].text) == {"deleted": True, "calendar": "Sport"}
+    assert "« Sport »" in questions[0] and "TOUS ses événements" in questions[0]
+    assert "Sport" not in {c.name for c in backend.calendars}
+    assert json.loads(created.path.read_text()) == {}  # oublié de la mémoire aussi
+
+
+@async_test
+@pytest.mark.parametrize("action,garder,reason", [
+    ("decline", False, "a refusé"),
+    ("accept", True, "garder le calendrier"),
+])
+async def test_suppression_de_calendrier_refusee(service, backend, action, garder, reason):
+    result = await delete_calendar(service, "Autre", action, garder)
+    data = json.loads(result.content[0].text)
+    assert data["deleted"] is False and reason in data["reason"]
+    assert "Autre" in {c.name for c in backend.calendars}
+    assert backend.writes == []
+
+
+@async_test
+async def test_claude_ne_peut_pas_confirmer_une_suppression_de_calendrier(service):
+    async with Client(build_server(service)) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert set(tools["delete_calendar"].input_schema["properties"]) == {"calendar"}
+    assert tools["delete_calendar"].annotations.destructive_hint is True

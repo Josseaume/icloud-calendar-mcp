@@ -101,6 +101,14 @@ class DeletionTarget:
     replacement: str | None = None
 
 
+@dataclass(frozen=True)
+class CalendarDeletionTarget:
+    """Le calendrier qui sera supprimé si Arthur confirme."""
+
+    calendar: CalendarRef
+    question: str
+
+
 class CalendarService:
     def __init__(self, backend, config: Config, created: CreatedCalendars,
                  clock: Callable[[], datetime] | None = None):
@@ -371,6 +379,41 @@ class CalendarService:
         if usage:
             result["usage"] = usage
         return {"created_calendar": result}
+
+    def rename_calendar(self, calendar: str, new_name: str) -> dict:
+        ref = self._target_calendar(calendar)
+        new_name = clean_text(new_name)
+        if not new_name:
+            raise EventInputError("Le nouveau nom est obligatoire.")
+        if normalize(new_name) != normalize(ref.name):
+            self._check_name_free(new_name)
+        usage = self.config.usage(ref.name) or self.created.usage(ref.url)
+        self.backend.rename_calendar(ref, new_name)
+        # L'usage de config.toml est rangé par nom : on le recopie dans la mémoire
+        # (rangée par adresse) pour qu'il suive le calendrier sous son nouveau nom.
+        self.created.add(ref.url, new_name, usage)
+        result = {"calendar": new_name, "previous_name": ref.name}
+        if usage:
+            result["usage"] = usage
+        return {"renamed": result}
+
+    def prepare_calendar_deletion(self, calendar: str) -> CalendarDeletionTarget:
+        """Prépare la question de confirmation. Ne supprime rien."""
+        ref = self._target_calendar(calendar)
+        name = " ".join(ref.name.split())[:120]  # nom venu d'iCloud : sur une ligne, raccourci
+        question = (
+            f"Claude demande à supprimer le calendrier entier « {name} » de ton iCloud, "
+            "avec TOUS ses événements.\n\n"
+            "C'est définitif sur Mac et iPhone (seule issue ensuite : la restauration "
+            "des calendriers sur icloud.com, qui remet tout l'agenda à une date passée)."
+        )
+        return CalendarDeletionTarget(calendar=ref, question=question)
+
+    def delete_calendar(self, target: CalendarDeletionTarget) -> dict:
+        """À n'appeler qu'APRÈS la confirmation d'Arthur (voir server.py)."""
+        self.backend.delete_calendar(target.calendar)
+        self.created.remove(target.calendar.url)
+        return {"deleted": True, "calendar": target.calendar.name}
 
     def set_calendar_color(self, calendar: str, color: str) -> dict:
         ref = self._target_calendar(calendar)

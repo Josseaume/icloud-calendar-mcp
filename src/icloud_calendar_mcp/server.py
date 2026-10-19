@@ -31,7 +31,7 @@ from .confirm import ask_native_confirmation
 from .created import CreatedCalendars
 from .events import EventInputError
 from .keychain import KeychainError, read_password
-from .service import CalendarService, DeletionTarget, ServiceError
+from .service import CalendarDeletionTarget, CalendarService, DeletionTarget, ServiceError
 
 logger = logging.getLogger("icloud_calendar_mcp")
 
@@ -74,6 +74,12 @@ class DeleteConfirmation(BaseModel):
     """
 
     garder: bool = Field(default=False, title="Finalement, garder l'événement")
+
+
+class CalendarDeleteConfirmation(BaseModel):
+    """Le même formulaire, pour la suppression d'un calendrier entier."""
+
+    garder: bool = Field(default=False, title="Finalement, garder le calendrier")
 
 
 ELICIT_FOOTER = "\n\nAccepter = supprimer · Refuser = garder"
@@ -189,6 +195,15 @@ def build_server(
         with _tool_errors():
             return service.create_calendar(name, color, usage)
 
+    @mcp.tool(title="Renommer un calendrier", annotations=SET)
+    def rename_calendar(
+        calendar: Annotated[str, Field(description="Nom actuel du calendrier")],
+        new_name: Annotated[str, Field(description="Nouveau nom")],
+    ) -> dict:
+        """Renomme un calendrier (sur Mac et iPhone). Son usage est conservé."""
+        with _tool_errors():
+            return service.rename_calendar(calendar, new_name)
+
     @mcp.tool(title="Changer la couleur d'un calendrier", annotations=SET)
     def set_calendar_color(
         calendar: Annotated[str, Field(description="Nom du calendrier")],
@@ -198,12 +213,35 @@ def build_server(
         with _tool_errors():
             return service.set_calendar_color(calendar, color)
 
-    # --- Suppression : la confirmation vient d'Arthur, jamais de Claude ----------
+    # --- Suppressions : la confirmation vient d'Arthur, jamais de Claude ---------
     #
-    # Les deux fonctions ci-dessous sont des « résolveurs » : le SDK MCP les
-    # exécute AVANT le corps de delete_event, pour remplir ses paramètres
-    # `target` et `confirmation`. Claude ne voit que `calendar` et `event_id` :
-    # il n'a aucun moyen de fournir lui-même une confirmation.
+    # Les fonctions load_* et ask_* ci-dessous sont des « résolveurs » : le SDK
+    # MCP les exécute AVANT le corps de l'outil, pour remplir ses paramètres
+    # `target` et `confirmation`. Claude ne voit que le calendrier, l'événement
+    # et la portée : il n'a aucun moyen de fournir lui-même une confirmation.
+
+    def ask(question: str, form: type[BaseModel], ctx: Context):
+        if client_can_ask_user(ctx):
+            # Le client (ex. Claude Code) affiche la question à Arthur et renvoie
+            # SA réponse ; le modèle ne participe pas à cet échange.
+            return Elicit(question + ELICIT_FOOTER, form)
+        # Sinon : fenêtre macOS. Sans Mac (serveur Linux), elle répond « non ».
+        return form(garder=not native_confirm(question))
+
+    def accepted(confirmation) -> bool:
+        return isinstance(confirmation, AcceptedElicitation) and not confirmation.data.garder
+
+    def refusal(confirmation, form: type[BaseModel], ctx: Context) -> dict:
+        """Une raison précise par cas, pour que Claude explique la vraie cause."""
+        if isinstance(confirmation, DeclinedElicitation):
+            reason = "Arthur a refusé la suppression."
+        elif isinstance(confirmation, CancelledElicitation):
+            reason = "Arthur a fermé la question sans répondre."
+        elif client_can_ask_user(ctx):
+            reason = f"Arthur a coché « {form.model_fields['garder'].title} »."
+        else:
+            reason = "Pas de confirmation dans la fenêtre macOS (« Annuler », ou pas de réponse en 2 minutes)."
+        return {"deleted": False, "reason": reason + " Rien n'a été supprimé."}
 
     def load_deletion_target(calendar: str, event_id: str, occurrence: str | None,
                              whole_series: bool) -> DeletionTarget:
@@ -215,12 +253,7 @@ def build_server(
         target: Annotated[DeletionTarget, Resolve(load_deletion_target)],
         ctx: Context,
     ) -> Elicit[DeleteConfirmation] | DeleteConfirmation:
-        if client_can_ask_user(ctx):
-            # Le client (ex. Claude Code) affiche la question à Arthur et renvoie
-            # SA réponse ; le modèle ne participe pas à cet échange.
-            return Elicit(target.question + ELICIT_FOOTER, DeleteConfirmation)
-        # Sinon : fenêtre macOS. Sans Mac (serveur Linux), elle répond « non ».
-        return DeleteConfirmation(garder=not native_confirm(target.question))
+        return ask(target.question, DeleteConfirmation, ctx)
 
     @mcp.tool(title="Supprimer un événement", annotations=DELETE)
     def delete_event(
@@ -237,19 +270,35 @@ def build_server(
         raison donnée et ne réessaie pas sans qu'il le redemande. Événement
         récurrent : donne `occurrence` (une seule date) ou whole_series=true
         (toute la série)."""
-        if isinstance(confirmation, AcceptedElicitation) and not confirmation.data.garder:
+        if accepted(confirmation):
             with _tool_errors():
                 return service.delete_event(target)
-        # Une raison précise par cas, pour que Claude explique la vraie cause.
-        if isinstance(confirmation, DeclinedElicitation):
-            reason = "Arthur a refusé la suppression."
-        elif isinstance(confirmation, CancelledElicitation):
-            reason = "Arthur a fermé la question sans répondre."
-        elif client_can_ask_user(ctx):
-            reason = "Arthur a coché « Finalement, garder l'événement »."
-        else:
-            reason = "Pas de confirmation dans la fenêtre macOS (« Annuler », ou pas de réponse en 2 minutes)."
-        return {"deleted": False, "reason": reason + " Rien n'a été supprimé."}
+        return refusal(confirmation, DeleteConfirmation, ctx)
+
+    def load_calendar_deletion(calendar: str) -> CalendarDeletionTarget:
+        with _tool_errors():
+            return service.prepare_calendar_deletion(calendar)
+
+    def ask_calendar_confirmation(
+        target: Annotated[CalendarDeletionTarget, Resolve(load_calendar_deletion)],
+        ctx: Context,
+    ) -> Elicit[CalendarDeleteConfirmation] | CalendarDeleteConfirmation:
+        return ask(target.question, CalendarDeleteConfirmation, ctx)
+
+    @mcp.tool(title="Supprimer un calendrier", annotations=DELETE)
+    def delete_calendar(
+        calendar: Annotated[str, Field(description="Nom du calendrier à supprimer")],
+        target: Annotated[CalendarDeletionTarget, Resolve(load_calendar_deletion)],
+        confirmation: Annotated[ElicitationResult[CalendarDeleteConfirmation], Resolve(ask_calendar_confirmation)],
+        ctx: Context,
+    ) -> dict:
+        """Supprime un calendrier entier ET tous ses événements (Mac et iPhone).
+        Arthur confirme lui-même. Si « deleted » vaut false, explique-lui la raison
+        donnée et ne réessaie pas sans qu'il le redemande."""
+        if accepted(confirmation):
+            with _tool_errors():
+                return service.delete_calendar(target)
+        return refusal(confirmation, CalendarDeleteConfirmation, ctx)
 
     return mcp
 

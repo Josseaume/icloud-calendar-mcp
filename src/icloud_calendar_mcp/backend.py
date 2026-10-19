@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote, urlsplit
 import caldav
 import icalendar
 import niquests
+from caldav.elements.dav import DisplayName
 from caldav.elements.ical import CalendarColor
 from caldav.lib import error as caldav_error
 
@@ -161,6 +162,29 @@ class CaldavBackend:
         """Couleur au format Apple « #RRGGBBAA » (propriété calendar-color)."""
         with self._errors():
             self._calendar(ref).set_properties([CalendarColor(color)])
+
+    def rename_calendar(self, ref: CalendarRef, name: str) -> None:
+        """Change le nom affiché (propriété displayname) ; l'adresse ne change pas."""
+        with self._errors():
+            self._calendar(ref).set_properties([DisplayName(name)])
+
+    def delete_calendar(self, ref: CalendarRef) -> None:
+        """Supprime le calendrier ET tous ses événements, en une requête DELETE."""
+        with self._errors():
+            self._get_principal()
+            try:
+                response = self._client.request(ref.url, "DELETE", "", {})
+            except caldav_error.AuthorizationError:
+                raise BackendError(
+                    "iCloud refuse de supprimer ce calendrier (calendrier par défaut, ou "
+                    "partagé par quelqu'un d'autre ?)."
+                ) from None
+            if response.status == 404:
+                raise BackendError("Le calendrier n'existe plus (déjà supprimé ?).")
+            if response.status not in (200, 204):
+                raise BackendError(f"iCloud a refusé la suppression du calendrier (HTTP {response.status}).")
+            self._calendars.pop(ref.url, None)
+            self._holds_events.pop(ref.url, None)
 
     def _calendar(self, ref: CalendarRef) -> caldav.Calendar:
         if ref.url not in self._calendars:

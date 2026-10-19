@@ -108,6 +108,16 @@ class FakeBackend:
         self.writes.append(("make_calendar", name, color))
         return ref
 
+    def rename_calendar(self, ref, name):
+        index = self.calendars.index(ref)
+        self.calendars[index] = CalendarRef(name=name, url=ref.url)
+        self.writes.append(("rename_calendar", ref.name, name))
+
+    def delete_calendar(self, ref):
+        self.calendars.remove(ref)
+        del self.store[ref.url]
+        self.writes.append(("delete_calendar", ref.name))
+
     def set_color(self, ref, color):
         self.colors[ref.url] = color
         self.writes.append(("set_color", ref.name, color))

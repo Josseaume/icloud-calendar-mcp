@@ -1,8 +1,8 @@
-"""Mémoire des calendriers créés par Claude, et de leur usage.
+"""Mémoire des calendriers créés ou renommés par Claude, et de leur usage.
 
 Quand Claude crée un calendrier, il note à quoi il sert (« séances de sport »),
 pour savoir plus tard où ranger un événement. On le reconnaît au chemin de
-son adresse CalDAV (qui ne change pas si tu le renommes), noté dans :
+son adresse CalDAV (qui ne change pas quand on le renomme), noté dans :
     ~/.config/icloud-calendar-mcp/created_calendars.json
 """
 
@@ -38,6 +38,14 @@ class CreatedCalendars:
     def add(self, url: str, name: str, usage: str | None) -> None:
         data = self.load()
         data[calendar_key(url)] = {"name": name, "usage": usage}
+        self._save(data)
+
+    def remove(self, url: str) -> None:
+        data = self.load()
+        if data.pop(calendar_key(url), None) is not None:
+            self._save(data)
+
+    def _save(self, data: dict[str, dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Écriture atomique : on écrit un fichier temporaire puis on le renomme,
         # pour ne jamais laisser un fichier à moitié écrit.

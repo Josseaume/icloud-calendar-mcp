@@ -130,7 +130,7 @@ def test_decalage_de_serie_deplace_aussi_les_exceptions(service, backend, paris)
 
 # --- suppression -----------------------------------------------------------------------
 
-pytestmark_anyio = pytest.mark.anyio
+async_test = pytest.mark.anyio
 
 
 @pytest.fixture
@@ -146,7 +146,7 @@ async def delete(service, args, questions):
         return await client.call_tool("delete_event", args)
 
 
-@pytestmark_anyio
+@async_test
 async def test_supprimer_une_seule_occurrence(service, backend, paris):
     event_id = series(backend, paris)
     questions = []
@@ -161,7 +161,7 @@ async def test_supprimer_une_seule_occurrence(service, backend, paris):
     assert backend.writes == [("replace", "Perso", event_id)]
 
 
-@pytestmark_anyio
+@async_test
 async def test_supprimer_une_occurrence_deplacee(service, backend, paris):
     event_id = series(backend, paris)
     service.update_event("Perso", event_id, start="2026-10-16T12:00", occurrence="2026-10-15T18:00")
@@ -171,7 +171,7 @@ async def test_supprimer_une_occurrence_deplacee(service, backend, paris):
     assert len(vevents(backend)) == 1  # l'exception a disparu avec l'occurrence
 
 
-@pytestmark_anyio
+@async_test
 async def test_supprimer_toute_la_serie(service, backend, paris):
     event_id = series(backend, paris)
     questions = []
@@ -181,7 +181,7 @@ async def test_supprimer_toute_la_serie(service, backend, paris):
     assert backend.writes == [("delete", "Perso", event_id)]
 
 
-@pytestmark_anyio
+@async_test
 async def test_suppression_avec_invites_previent_arthur(service, backend, paris):
     backend.add("Perso", "i.ics", make_ics("i", "Réunion", at(paris, 2026, 10, 1, 8), at(paris, 2026, 10, 1, 9),
                                          attendee="mailto:collegue@exemple.com"))
